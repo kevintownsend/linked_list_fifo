@@ -1,0 +1,41 @@
+name: site
+
+# Publishes site/ on GitHub Pages. It is skipped until Pages is turned on in the repository settings, with
+# "GitHub Actions" as its source.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Lets a running publish finish instead of cancelling it halfway.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish site
+    if: github.event.repository.has_pages && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v7
+
+      - name: Pack the pages
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+      - name: Publish the pages
+        id: deploy
+        uses: actions/deploy-pages@v5

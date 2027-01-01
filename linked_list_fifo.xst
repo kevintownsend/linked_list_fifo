@@ -1,1 +1,0 @@
-run -ifn linked_list_fifo.prj -ifmt mixed -top linked_list_fifo -ofn linked_list_fifo.ngc -ofmt NGC -p xc5vlx330-2 -opt_mode Speed -opt_level 1

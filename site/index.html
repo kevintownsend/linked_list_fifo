@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A linked list in hardware: many FIFOs in one memory</title>
+<meta name="description" content="How a linked list lets many hardware FIFOs share one block RAM, with a step-through example, a sandbox and the SystemVerilog.">
+<link rel="canonical" href="https://krtownsend.com/linked_list_fifo/">
+<meta property="og:type" content="article">
+<meta property="og:title" content="A linked list in hardware: many FIFOs in one memory">
+<meta property="og:description" content="How a linked list lets many hardware FIFOs share one block RAM, with a step-through example, a sandbox and the SystemVerilog.">
+<meta property="og:url" content="https://krtownsend.com/linked_list_fifo/">
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<h1>A linked list in hardware</h1>
+<p class="lead">Linked lists sound like a software idea. They also let many FIFOs share one memory, with a push and a pop in every clock cycle.</p>
+
+<h2>The problem: space in the wrong FIFO</h2>
+<p>Say a design needs eight FIFOs, such as one for each destination that data can go to. Usually each one gets its own memory, big enough for its worst case. But they are rarely all full at once. One overflows while the other seven sit nearly empty, and it can’t use their space.</p>
+<p>Sharing one big memory fixes that, if any FIFO can use any slot. Then a FIFO’s words end up scattered, and something has to remember their order. In software you would use a linked list. It works here too.</p>
+
+<h2>Why it suits hardware</h2>
+<p>Linked lists have a bad reputation for speed, because finding something means walking the list one pointer at a time. A FIFO never does that. It only adds at the tail and removes at the head, so a few things are enough:</p>
+<ul>
+  <li><strong>A pointer is just a slot number.</strong> A second small memory holds, for every slot, the number of the next slot in its list.</li>
+  <li><strong>Each FIFO has a head and a tail.</strong> The head is where its oldest word is. The tail is an empty slot, ready for the next word.</li>
+  <li><strong>The free slots are a linked list as well.</strong> This is the hardware version of <code>malloc</code> and <code>free</code>, and each takes one cycle.</li>
+</ul>
+
+<h2>Step through it</h2>
+<p>Here are two FIFOs that share eight slots. The table is what the hardware stores. The lists below it show what that means.</p>
+
+<figure aria-label="Step-through example">
+  <div class="step-head">
+    <div><span id="cycle" class="cycle"></span><p id="say" aria-live="polite"></p></div>
+    <div class="controls">
+      <button id="back" type="button">Back</button>
+      <button id="next" type="button" class="primary">Next cycle</button>
+    </div>
+  </div>
+  <div class="scroll"><table class="mem" id="mem"></table></div>
+  <div class="chains" id="chains"></div>
+  <p class="out">Last word popped: <strong id="q"></strong></p>
+  <p class="key">A dashed cell in the table was written in this cycle. In the lists, the small number is the slot, and the dashed box is the FIFO’s empty slot.</p>
+  <noscript>This example needs JavaScript.</noscript>
+</figure>
+
+<h3>The trick: hand the slot over</h3>
+<p>Look at cycle 5 again. A push needs a free slot, and a pop leaves one behind. When both happen at once, the popped slot goes straight to the push.</p>
+<p>That is more than a shortcut. Without it, the cycle would have to take a slot off the free list and also put one back, so the link memory would need two reads and two writes. With it, <strong>every cycle needs at most one read and one write</strong>, which is what a simple FPGA memory can do.</p>
+
+<h2>Try it yourself</h2>
+<p>Push to one FIFO until the free list runs out. It can take all the shared space, and then neither FIFO can push.</p>
+
+<figure aria-label="Sandbox">
+  <div class="ops">
+    <fieldset><legend>Push to</legend><label><input type="radio" name="push" value=""> Nothing</label><label><input type="radio" name="push" value="0" checked> FIFO 0</label><label><input type="radio" name="push" value="1"> FIFO 1</label></fieldset>
+    <fieldset><legend>Pop from</legend><label><input type="radio" name="pop" value="" checked> Nothing</label><label><input type="radio" name="pop" value="0"> FIFO 0</label><label><input type="radio" name="pop" value="1"> FIFO 1</label></fieldset>
+    <div class="controls"><button id="run" type="button" class="primary">Run one cycle</button><button id="reset" type="button">Reset</button></div>
+  </div>
+  <p id="note" aria-live="polite"></p>
+  <div class="scroll"><table class="mem" id="mem2"></table></div>
+  <div class="chains" id="chains2"></div>
+  <p class="out">Last word popped: <strong id="q2"></strong></p>
+  <noscript>This example needs JavaScript.</noscript>
+</figure>
+
+<h2>The whole idea in code</h2>
+<p>This is the core of it, without reset and the checks for full and empty:</p>
+<pre><code>// The slot that changes lists, and the one after it.
+next_slot  = pop ? head[pop_fifo] : free;
+after_next = link[next_slot];
+
+if (push) begin
+  data[tail[push_fifo]] &lt;= d;
+  link[tail[push_fifo]] &lt;= next_slot;
+  tail[push_fifo]       &lt;= next_slot;
+end
+if (pop) begin
+  q              &lt;= data[next_slot];
+  head[pop_fifo] &lt;= after_next;
+end
+if (push &amp;&amp; !pop) free &lt;= after_next;
+if (pop &amp;&amp; !push) begin
+  link[next_slot] &lt;= free;
+  free            &lt;= next_slot;
+end</code></pre>
+<p>A FIFO is empty when its head equals its tail. A counter of free slots says when the memory is full.</p>
+
+<h2>What it costs</h2>
+<ul>
+  <li><strong>A link for every slot.</strong> With 1,024 slots, a link is 10 bits. Next to 32-bit words that is a lot, and next to 512-bit words it is almost nothing.</li>
+  <li><strong>One empty slot per FIFO.</strong> Eight FIFOs in 1,024 slots can hold 1,016 words.</li>
+  <li><strong>One push and one pop per cycle, in total.</strong> Separate FIFOs could all push and pop at once. These take turns.</li>
+  <li><strong>One FIFO can starve the others.</strong> If it takes every slot, nobody can push. If that matters, limit how many each can hold.</li>
+  <li><strong>A start-up delay.</strong> After a reset, linking the free slots takes one cycle per slot.</li>
+  <li><strong>A slow path.</strong> A pop reads the head, uses it to read the link, and stores the result as the new head, all in one cycle.</li>
+</ul>
+<div class="scroll"><table class="data">
+  <caption>8 FIFOs that share 1,024 slots of 32 bits. Vivado 2026.2 synthesis for an Artix-7 200T (speed grade -2), before placement.</caption>
+  <thead><tr><th scope="col">36 Kb block RAMs</th><th scope="col">LUTs</th><th scope="col">Registers</th><th scope="col">Clock speed</th></tr></thead>
+  <tbody><tr><td>1</td><td>432</td><td>32</td><td>141 MHz</td></tr></tbody>
+</table></div>
+<p>Eight separate FIFOs of 1,024 words would take 8 block RAMs. Of the LUTs here, 264 are used as memory, mostly for the links.</p>
+
+<h2>Where I used it</h2>
+<p>I built this for a <a href="https://krtownsend.com/multi-port-memories/banking.html">banked multi-port memory</a>, where many ports share many memory banks. Each port needs a queue for every bank, so that a request for a busy bank doesn’t hold up the ones behind it. With 8 ports and 8 banks, that makes 64 queues.</p>
+<p>The omega version connects ports to banks through a network that gives each port one bank per cycle. So a port only ever pops one of its queues at a time, which is exactly what a linked list FIFO can do. Eight of them replace the 64 queues.</p>
+<p>That design, <a href="https://github.com/kevintownsend/banked-mpm">banked-mpm</a>, has a <a href="https://github.com/kevintownsend/banked-mpm/blob/main/rtl/linked_list_fifo.sv">faster version</a> of this FIFO. It shortens the slow path in two ways: it reads the head one cycle early, and it keeps the free slots in a stack instead of a linked list. It is harder to follow, so start with the one here.</p>
+
+<h2>Code and sources</h2>
+<p>The full design is one file of SystemVerilog, <a href="https://github.com/kevintownsend/linked_list_fifo/blob/main/rtl/linked_list_fifo.sv"><code>linked_list_fifo.sv</code></a>. Its testbench compares it with SystemVerilog queues on random traffic.</p>
+<p>I didn’t invent this. Here is where it has been used:</p>
+<ul>
+  <li>A. Nikologiannis, I. Papaefstathiou, G. Kornaros and C. Kachris, An FPGA-based queue management system for high speed networking devices, Microprocessors and Microsystems, 2004.</li>
+  <li>S. Bell et al., TILE64 Processor: A 64-Core SoC with Mesh Interconnect, ISSCC 2008.</li>
+  <li>K. R. Townsend, O. G. Attia, P. H. Jones and J. Zambreno, <a href="https://doi.org/10.1155/2015/826283">A Scalable Unsegmented Multiport Memory for FPGA-Based Systems</a>, International Journal of Reconfigurable Computing, 2015. The omega memory that uses this FIFO.</li>
+</ul>
+</main>
+<footer>By <a href="https://krtownsend.com/">Kevin Townsend</a>. The code and this page are on <a href="https://github.com/kevintownsend/linked_list_fifo">GitHub</a>. Found a mistake? <a href="https://github.com/kevintownsend/linked_list_fifo/issues">Open an issue</a>.</footer>
+<script src="fifo.js"></script>
+</body>
+</html>

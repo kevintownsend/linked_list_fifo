@@ -1,26 +1,34 @@
-vim:
-	vim -p makefile test.do linked_list_fifo.v linked_list_fifo_tb.v linked_list_fifo_gold.v
+YOSYS ?= yosys
+VIVADO ?= vivado
 
-vsim_linked_list_fifo = work/linked_list_fifo
-vsim_linked_list_fifo_gold = work/linked_list_fifo_gold
-vsim_linked_list_fifo_tb = work/linked_list_fifo_tb
+# The simulation takes seconds, so skipping C++ optimization makes `make sim` faster overall.
+VERILATOR_FLAGS := -Wall -y rtl -j 4 -MAKEFLAGS OPT_FAST=-O0
+# Traced builds get their own directory, so that changing TRACE never reuses the wrong build.
+SIM_DIR := build/sim
+ifeq ($(TRACE),1)
+VERILATOR_FLAGS += --trace-fst +define+TRACE
+SIM_DIR := build/trace
+endif
 
-$(vsim_linked_list_fifo) : work linked_list_fifo.v
-	vlog linked_list_fifo.v +incdir+../common
+.PHONY: sim lint synth_yosys synth clean
 
-$(vsim_linked_list_fifo_gold) : work linked_list_fifo_gold.v
-	vlog linked_list_fifo_gold.v +incdir+../common
-$(vsim_linked_list_fifo_tb) : work linked_list_fifo_tb.v
-	vlog linked_list_fifo_tb.v +incdir+../common
+sim: $(SIM_DIR)/Vlinked_list_fifo_tb
+	$<
 
-work:
-	vlib work
+$(SIM_DIR)/Vlinked_list_fifo_tb: tb/linked_list_fifo_tb.sv rtl/linked_list_fifo.sv makefile
+	mkdir -p $(SIM_DIR)
+	verilator $(VERILATOR_FLAGS) -Wno-DECLFILENAME --binary --Mdir $(SIM_DIR) --top-module linked_list_fifo_tb $<
 
-sim: work $(vsim_linked_list_fifo) $(vsim_linked_list_fifo_tb) $(vsim_linked_list_fifo_gold)
-	echo -e "vsim work.linked_list_fifo_tb\nrun -all" | vsim
+lint:
+	verilator -Wall --lint-only rtl/linked_list_fifo.sv
 
-xst:
-	xst -ifn linked_list_fifo.xst
+# Also checks that there are no latches, and that the shared memory became a block RAM.
+synth_yosys:
+	$(YOSYS) -q -p "read_verilog -sv rtl/linked_list_fifo.sv; chparam -set WIDTH 32 -set DEPTH 1024 linked_list_fifo; \
+	synth_xilinx -top linked_list_fifo; select -assert-none t:\$$dlatch* t:LD*; select -assert-min 1 t:RAMB*; tee -o /dev/stdout stat"
+
+synth:
+	$(VIVADO) -mode batch -nojournal -nolog -source syn/synth.tcl
 
 clean:
-	rm -rf xst work
+	rm -rf build
